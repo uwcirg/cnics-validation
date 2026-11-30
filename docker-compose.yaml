@@ -108,6 +108,12 @@ services:
       target: development_build
     env_file:
       - ./frontend/default.env
+    environment:
+      # vite.config.js uses SERVER_NAME as the HMR websocket host. Without it
+      # the HMR client in every page dials ws://localhost:3000 on the
+      # *viewer's* machine, which Chrome blocks behind a Local Network
+      # Access ("access other apps and services on this device") prompt.
+      SERVER_NAME: ${SERVER_NAME:-}
     depends_on:
       - backend
     ports:
