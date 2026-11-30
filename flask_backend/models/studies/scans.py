@@ -21,7 +21,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Numeric, String, text
+from sqlalchemy import DateTime, Enum, ForeignKey, Numeric, String, text, UniqueConstraint
 from sqlalchemy.dialects.mysql import INTEGER, TINYINT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -61,6 +61,8 @@ class ReviewRegions(ScansBase):
     """One body-region entry of a scans review. ``None`` = not provided."""
 
     __tablename__ = "review_regions"
+    # Mirrors init/studies/scans.sql.
+    __table_args__ = (UniqueConstraint("review_id", "position", name="review_position"),)
 
     id: Mapped[int] = mapped_column(INTEGER(11), primary_key=True)
     review_id: Mapped[int] = mapped_column(INTEGER(11), ForeignKey("reviews.id", ondelete="CASCADE"))
@@ -197,6 +199,11 @@ def replace_review(session, event_id: int, reviewer_id: int, parsed: list) -> bo
     )
     if review is None:
         return False
+    # Delete the old rows before inserting the new ones. Assigning the new
+    # list directly lets the unit of work emit the INSERTs first, and those
+    # collide with the old rows on the UNIQUE (review_id, position) key.
+    review.regions.clear()
+    session.flush()
     review.regions = [ReviewRegions(**entry) for entry in parsed]
     review.modified = datetime.datetime.now()
     return True

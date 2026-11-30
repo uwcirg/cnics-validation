@@ -448,6 +448,9 @@ class _ReviewSession:
     def query(self, *args, **kwargs):
         return _ReviewQuery(self._review)
 
+    def flush(self):
+        pass
+
 
 def test_replace_review_replaces_the_regions_as_a_set():
     import datetime
@@ -485,3 +488,39 @@ def test_get_reviews_carries_modified_as_iso():
 def test_export_heading_last_edited_follows_review_date():
     headings = scans.EXPORT_HEADINGS
     assert headings[headings.index("Review Date") + 1] == "Last Edited"
+
+
+def test_replace_review_reuses_positions_against_a_real_database():
+    """Regression: the new regions must not collide with the old ones on the
+    UNIQUE (review_id, position) key, which needs the old rows deleted first."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.dialects.mysql import TINYINT
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.orm import Session
+
+    @compiles(TINYINT, "sqlite")
+    def _tinyint_on_sqlite(type_, compiler, **kw):
+        return "INTEGER"
+
+    engine = create_engine("sqlite://")
+    scans.ScansBase.metadata.create_all(engine)
+    with Session(engine) as session:
+        review = scans.Reviews(event_id=5, reviewer_id=7)
+        review.regions = [
+            scans.ReviewRegions(position=1, region="Spine"),
+            scans.ReviewRegions(position=2, region="Wrist"),
+        ]
+        session.add(review)
+        session.commit()
+
+        parsed = scans.parse_review({"regions": [
+            _region("Hip", laterality="Left", t="4"),
+            _region("Spine"),
+        ]})
+        assert scans.replace_review(session, 5, 7, parsed) is True
+        session.commit()
+
+        rows = session.query(scans.ReviewRegions).order_by(scans.ReviewRegions.position).all()
+        assert [(r.review_id, r.position, r.region) for r in rows] == [
+            (review.id, 1, "Hip"), (review.id, 2, "Spine"),
+        ]
