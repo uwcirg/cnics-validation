@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import ReviewQueue, { TableWrapper } from '../components/review/ReviewQueue'
 import { resolveReviewGuidance } from '../components/reviewGuidance'
@@ -11,48 +11,12 @@ import './Home.css'
 const API_BASE = import.meta.env.PROD ? '' : (import.meta.env.VITE_API_URL || '')
 
 function Home({ auth, studyType, configResolved = true }) {
-  const [rows, setRows] = useState([])
-  const [statusSummary, setStatusSummary] = useState(null)
   const [search, setSearch] = useState('')
 
   // Body content for the two bottom guidance boxes, chosen by the deployment's
   // study type (the headers stay constant — FR-001). Resolved here so the JSX
   // below stays a thin renderer over the per-study data (FR-002).
   const guidance = resolveReviewGuidance(studyType)
-
-  useEffect(() => {
-    fetch(`${API_BASE}/api/mci/tables/events`, { credentials: 'include' })
-      .then((res) => {
-        if (!res.ok) {
-          if (res.status === 401) alert('Login required');
-          else if (res.status === 403) alert('Not authorized');
-          throw new Error('auth');
-        }
-        return res.json()
-      })
-      .then((json) => setRows(json.data || []))
-      .catch(() => {})
-
-    fetch(`${API_BASE}/api/events/status_summary?study=mci`, { credentials: 'include' })
-      .then((res) => {
-        if (!res.ok) {
-          if (res.status === 401) alert('Login required');
-          else if (res.status === 403) alert('Not authorized');
-          throw new Error('auth');
-        }
-        return res.json()
-      })
-      .then((json) => setStatusSummary(json.data || null))
-      .catch(() => {})
-  }, [])
-
-  // eslint-disable-next-line no-unused-vars
-  const filteredRows = rows.filter((row) =>
-    Object.values(row).some((v) =>
-      String(v).toLowerCase().includes(search.toLowerCase())
-    )
-  )
-
 
   return (
     <div className="home-container">
