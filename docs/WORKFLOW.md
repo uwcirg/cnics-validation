@@ -99,7 +99,7 @@ Neither exists in the code.
 graph TB
   subgraph "Backend container"
     FDIR["FILES_DIR = /files<br/>bind mount of app/webroot/files (ro)<br/>instructions, static docs"]
-    DDIR["DOWNLOADS_DIR<br/>named volume cnics-downloads (rw)<br/>packets, scrubbed copies, CSV import archive"]
+    DDIR["Uploads dir: UPLOAD_DIR = /opt/backend/uploads<br/>named volume cnics-downloads (rw)<br/>packets, scrubbed copies, CSV import archive"]
   end
 
   AUI[Frontend UI]
@@ -116,12 +116,30 @@ graph TB
   BE -- "scrubbed copy if present, else original" --> AUI
 ```
 
-- Uploaded packets are saved as `orig_<eventId>_<fileNumber>.<ext>`.
+The uploads directory is the first of `UPLOAD_DIR`, `DOWNLOADS_DIR` or
+`$FILES_DIR/downloads` that is set. The compose stack sets `UPLOAD_DIR`, so
+`DOWNLOADS_DIR` is normally empty. To find the files on a deployment, see
+[README.md](../README.md#finding-packet-files). Files in the uploads directory:
+
+| Name | Written by | Meaning |
+|---|---|---|
+| `orig_<eventId>_<fileNumber>.<ext>` | `upload_raw` | The packet as submitted. `fileNumber` is random and changes on every upload; the event row's `file_number` says which file is current. Older `orig_` files are left in place. |
+| `<eventId>.<ext>` | `upload_scrubbed` | The scrubbed (de-identified) packet. |
+| `event_<eventId>.zip` | legacy | Older name for a scrubbed packet; still found by downloads. |
+| `superseded_<eventId>_<timestamp><ext>` | `upload_raw` (replacement) | A scrubbed copy set aside when its packet was replaced (spec 014). Never served. |
+| `imports/` | `POST /api/events/bulk` | Archived bulk-import CSVs, each with a JSON sidecar ([specs/009-save-import-csv](../specs/009-save-import-csv/spec.md)). Moved by `IMPORT_ARCHIVE_DIR`. |
+
+`<ext>` is one of `.zip`, `.pdf`, `.doc`, `.docx`.
+
 - `GET /api/events/download/:id` serves the scrubbed copy when there is one,
-  and otherwise the original. It checks who is asking first (see
+  and otherwise the original. With scrubbing on, an event with no scrub date
+  (for example, one whose packet was just replaced) gets the original. It
+  checks who is asking first (see
   [WORKFLOW_AUTH.md](WORKFLOW_AUTH.md#packet-downloads)).
-- CSV bulk imports are archived under `DOWNLOADS_DIR/imports/` with a JSON
-  sidecar ([specs/009-save-import-csv](../specs/009-save-import-csv/spec.md)).
+- Packets are looked up in the uploads directory first, then in `FILES_DIR`
+  (legacy packets). Packets in `FILES_DIR` are read-only, so a replacement
+  cannot rename them; the download ignores them instead.
+- The app never deletes anything in the uploads directory.
 - `GET /files/<path>` is public (no sign-in). When a requested `.pdf` is
   missing, it tries to convert a `.docx`/`.doc` of the same name into
   `FILES_DIR`. The PDF can't be written while `FILES_DIR` is mounted

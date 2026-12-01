@@ -35,7 +35,9 @@ This repository includes a lightweight Docker configuration based on the setup u
 
     The application will be served on `https://cnics-validation.pm.ssingh20.dev.cirg.uw.edu/` and the API (Application Programming Interface) under the same origin at `/api/...`.
     The compose file mounts `app/webroot/files` into the backend container so
-    instruction documents are available at `/files/<name>`.
+    instruction documents are available at `/files/<name>`. Uploaded packets
+    are stored on the `cnics-downloads` volume at `/opt/backend/uploads`; see
+    [File handling and storage](#file-handling-and-storage).
 
 ### Environment Variables
 
@@ -82,9 +84,12 @@ are built or started. The template defines the following variables:
   [docs/cnics_data-bridge.md](docs/cnics_data-bridge.md#sharing-one-tunnel-between-deployments-on-the-same-vm).
 - `FRONTEND_ORIGIN` – allowed origin for CORS (Cross‑Origin Resource Sharing) requests to the backend.
 - `FHIR_SERVER` – **not currently used.** Retained for backward compatibility with deployments that still set it; no runtime component reads this value. Safe to omit.
-- `FILES_DIR` – directory containing instruction files served by the backend.
-- `DOWNLOADS_DIR` – writable directory where the backend saves generated/downloadable artifacts
-  (e.g., uploaded scrubbed ZIPs). Defaults to a subdirectory under `FILES_DIR` if not set.
+- `FILES_DIR` – **host** directory of instruction files, bind-mounted
+  read-only into the backend at `/files`. Defaults to `./app/webroot/files`.
+  Inside the container `FILES_DIR` is always `/files`. Packets are not stored
+  here; see [File handling and storage](#file-handling-and-storage).
+- `IMPORT_ARCHIVE_DIR` – optional; where archived bulk-import CSVs go
+  (default `<uploads dir>/imports`). See `default.env`.
 - `CNICS_DATA_BRIDGE_MODE` / `CNICS_DATA_SOCKET_DIR` / `CNICS_DATA_DB_HOST` /
   `_DB_PORT` / `CNICS_DATA_DB_NAME` / `_TABLE` / `_USER` / `_PASSWORD` –
   connection parameters for the upstream `cnics_data.Patient` table. The
@@ -242,46 +247,52 @@ The first script will show that the child object's `.event` is synchronized in-m
 
 ## File handling and storage
 
-The backend uses two configurable directories for file operations:
+The backend uses two directories. What is stored in each, and the file
+naming, is in [docs/WORKFLOW.md](docs/WORKFLOW.md#file-flows).
 
-- `FILES_DIR`: read-only documents served to the frontend (e.g., instructions under `/files/<name>`).
-- `DOWNLOADS_DIR`: writable area for generated or uploaded artifacts (e.g., scrubbed ZIP files) served by `/api/events/download/<id>`.
+| | In the backend container | Backed by (compose) | Access |
+|---|---|---|---|
+| Instruction files | `/files` (`FILES_DIR`) | Bind mount of `${FILES_DIR:-./app/webroot/files}` | read-only |
+| Uploads (packets, scrubbed copies, CSV import archive) | `/opt/backend/uploads` (`UPLOAD_DIR`) | Named volume `cnics-downloads` | read-write |
 
-You can configure these via environment variables. If `DOWNLOADS_DIR` is not set, it falls back to `FILES_DIR/downloads`.
+The backend picks the uploads directory from the first of these that is set:
+`UPLOAD_DIR`, then `DOWNLOADS_DIR`, then `$FILES_DIR/downloads`
+(`flask_backend/app.py`; the emailer does the same). `docker-compose.yaml`
+sets `UPLOAD_DIR`, so **`DOWNLOADS_DIR` is empty in the container, and that
+is expected**. Neither variable is read from `.env`. To move the uploads
+directory, edit the backend's `environment:` and `volumes:` in
+`docker-compose.yaml`.
 
-For containerized deployments, choose one of the following:
+### Finding packet files
 
-1) Bind-mount (convenient for development, visible on the host):
+From inside the backend container:
 
-```yaml
-services:
-  backend:
-    environment:
-      FILES_DIR: /files
-      DOWNLOADS_DIR: /downloads
-    volumes:
-      - ./app/webroot/files:/files:ro   # read-only docs
-      - ./downloads:/downloads          # writable artifacts
+```bash
+ls -la /opt/backend/uploads        # same as: ls -la "$UPLOAD_DIR"
 ```
 
-2) Named Docker volumes (isolated, easier lifecycle via `docker volume ls`):
+From the host, the named volume is prefixed with the compose project name
+(by default the name of the checkout's folder):
 
-```yaml
-services:
-  backend:
-    environment:
-      FILES_DIR: /files
-      DOWNLOADS_DIR: /downloads
-    volumes:
-      - cnics-files:/files:ro
-      - cnics-downloads:/downloads
-
-volumes:
-  cnics-files:
-  cnics-downloads:
+```bash
+docker volume ls | grep cnics-downloads
+docker volume inspect <project>_cnics-downloads    # "Mountpoint" is the host path
+docker compose cp backend:/opt/backend/uploads/<file> .
 ```
 
-Notes:
-- If files do not need to be accessed by external host processes (confirmed), named volumes are a good default for production.
-- Ensure sufficient disk space on the VM hosting Docker; containers do not need their own disk allocation.
-- Keep the upload/download locations configurable via env so staging/prod can use different mounts.
+If `/opt/backend/uploads` is unexpectedly empty, the stack is probably on a new
+volume: `COMPOSE_PROJECT_NAME` or the folder name changed, or the stack was
+taken down with `docker compose down -v`, which deletes named volumes. Look
+for the old volume under another prefix in `docker volume ls`.
+
+### Notes
+
+- Uploads contain PHI (packets and archived CSVs). They are served only through
+  authenticated API routes, never through the public `/files/<path>` route.
+- The app never deletes uploads. A replaced packet's scrubbed copies are
+  renamed `superseded_*`, and cleaning them up is a job for the systems operator.
+- For development you can use a host bind mount for the uploads directory
+  instead of the volume, e.g. `- ./uploads:/opt/backend/uploads` in place of
+  `- cnics-downloads:/opt/backend/uploads`.
+- Ensure there is enough disk space on the VM hosting Docker; containers do not
+  need their own disk allocation.
